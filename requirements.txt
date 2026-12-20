@@ -1,2 +1,4 @@
 flask>=2.0
 pyatv>=0.14
+# srptools 2.0 made SRPClientSession(private=...) keyword-only, which breaks pyatv pairing/streaming
+srptools<2
