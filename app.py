@@ -147,7 +147,10 @@ def _discover_inputs_macos():
             continue
         m = re.search(r"\[(\d+)\] (.+)$", line)
         if in_audio and m:
-            idx, name = m.group(1), m.group(2).strip()
+            idx = m.group(1)
+            # Newer ffmpeg appends "[uid:...]" to each name; strip it so the
+            # name can be passed back to -i.
+            name = re.sub(r"\s*\[uid:.*\]\s*$", "", m.group(2)).strip()
             inputs.append({"id": f":{name}", "name": name, "card": idx})
     return inputs
 
@@ -165,9 +168,11 @@ def _capture_args():
     """ffmpeg input-format arguments for the configured platform."""
     if config.platform == "macos":
         # AVFoundation captures at the device's native rate; the output
-        # options below resample to 48 kHz stereo.
+        # options below resample to 48 kHz stereo. Newer ffmpeg builds reject
+        # -thread_queue_size for this input, so it's Linux only.
         return ["-f", "avfoundation"]
-    return ["-f", "alsa", "-ac", "2", "-ar", "48000"]
+    # Larger input thread queue prevents frame drops under scheduling jitter.
+    return ["-f", "alsa", "-ac", "2", "-ar", "48000", "-thread_queue_size", "4096"]
 
 
 def discover_inputs():
@@ -359,8 +364,6 @@ async def _stream_to_speaker(device_id, input_device):
         process = subprocess.Popen(
             ["ffmpeg", "-y",
             *_capture_args(),
-            # Larger input thread queue prevents frame drops under scheduling jitter.
-            "-thread_queue_size", "4096",
             "-i", input_device,
             "-af", "volume=4.0",
             "-ar", "48000",
