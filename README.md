@@ -166,7 +166,7 @@ Open `http://localhost:5050`, pick your input and speakers, and start a stream. 
 ./macos/install-launch-agent.sh --port 5051  # or another port
 ```
 
-This installs a LaunchAgent that sets `PINYL_PLATFORM=macos`, starts Pinyl now and every time you log in, and restarts it if it stops. It uses `.venv` if it exists.
+This installs a LaunchAgent that sets `PINYL_PLATFORM=macos`, starts Pinyl now and every time you log in, and restarts it if it stops. It uses `.venv` if it exists. Run it as your normal user, not with `sudo`. If you run it over SSH it asks for your password once, so it can start Pinyl in your logged-in session.
 
 | Task           | Command                                              |
 | -------------- | ---------------------------------------------------- |
@@ -249,6 +249,9 @@ Device IDs are returned by `GET /api/status` or `POST /api/discover/speakers`. I
 
 **No audio devices found**
 Run `arecord -l` (Linux) or `ffmpeg -f avfoundation -list_devices true -i ""` (macOS) to confirm your interface is detected. Try a different USB port or powered hub. On a Mac, check the log line `Discovered inputs (...)` says `macos` — if it says `linux`, set `PINYL_PLATFORM=macos` or pass `--platform macos`.
+
+**`Bootstrap failed: 125: Domain does not support specified action`**
+`launchctl` couldn't reach your logged-in session. This happens over SSH or with `sudo`. Run the install script as your normal user. If it still fails, log in on the Mac and run it in Terminal there, or just log out and back in: the LaunchAgent starts automatically at login.
 
 **Port already in use**
 Set `PINYL_PORT` (or pass `--port`) to a free port. On macOS, avoid port 5000, which the AirPlay Receiver uses.

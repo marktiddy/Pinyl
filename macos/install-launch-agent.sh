@@ -6,6 +6,11 @@
 #   ./macos/install-launch-agent.sh --uninstall  # stop it and remove it
 set -euo pipefail
 
+if [[ $EUID -eq 0 ]]; then
+  echo "Run this as your normal user, not with sudo." >&2
+  exit 1
+fi
+
 LABEL="com.pinyl"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/pinyl.log"
@@ -66,7 +71,15 @@ cat > "$PLIST" <<PLIST
 PLIST
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-launchctl bootstrap "$DOMAIN" "$PLIST"
+if ! launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then
+  # Over SSH the login (gui) session isn't reachable directly; asuser can reach it.
+  if ! sudo launchctl asuser "$(id -u)" launchctl bootstrap "$DOMAIN" "$PLIST"; then
+    echo "Pinyl is installed but couldn't be started from this session." >&2
+    echo "It will start the next time you log in on the Mac, or run this in Terminal on the Mac:" >&2
+    echo "  launchctl bootstrap $DOMAIN $PLIST" >&2
+    exit 1
+  fi
+fi
 
 echo "Pinyl installed as a LaunchAgent and started."
 echo "  Web UI: http://localhost:$PORT"
