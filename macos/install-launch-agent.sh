@@ -69,6 +69,9 @@ cat > "$PLIST" <<PLIST
 </dict>
 </plist>
 PLIST
+# launchd refuses a plist that group or others can write to, which happens
+# when the shell's umask is permissive.
+chmod 644 "$PLIST"
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 if ! launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then

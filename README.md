@@ -253,6 +253,9 @@ Run `arecord -l` (Linux) or `ffmpeg -f avfoundation -list_devices true -i ""` (m
 **`Bootstrap failed: 125: Domain does not support specified action`**
 `launchctl` couldn't reach your logged-in session. This happens over SSH or with `sudo`. Run the install script as your normal user. If it still fails, log in on the Mac and run it in Terminal there, or just log out and back in: the LaunchAgent starts automatically at login.
 
+**`Bootstrap failed: 5: Input/output error`**
+Check launchd's reason with `log show --last 5m --style compact --predicate 'process == "launchd"' | grep -i pinyl`. If it says *bad ownership/permissions*, run `chmod 644 ~/Library/LaunchAgents/com.pinyl.plist` and try again. The install script does this for you.
+
 **Port already in use**
 Set `PINYL_PORT` (or pass `--port`) to a free port. On macOS, avoid port 5000, which the AirPlay Receiver uses.
 
