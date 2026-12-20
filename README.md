@@ -36,12 +36,14 @@ If you find this useful, [buy me a coffee](https://buymeacoffee.com/marktiddy) �
 
 ## Configuration
 
-Pinyl has two settings. Set them as environment variables, or pass them on the command line when running `app.py` by hand (command-line flags win).
+Pinyl has four settings. Set them as environment variables, or pass them on the command line when running `app.py` by hand (command-line flags win).
 
 | Setting  | Environment variable | Flag         | Values             | Default |
 | -------- | -------------------- | ------------ | ------------------ | ------- |
 | Platform | `PINYL_PLATFORM`     | `--platform` | `linux` or `macos` | `linux` |
 | Port     | `PINYL_PORT`         | `--port`     | Any free port      | `5050`  |
+| Silence timeout | `PINYL_SILENCE_TIMEOUT` | `--silence-timeout` | Seconds, `0` = off | `300` |
+| Silence threshold | `PINYL_SILENCE_THRESHOLD` | `--silence-threshold` | dB | `-50` |
 
 The platform decides how audio is captured: `linux` uses ALSA (`arecord` and `plughw:X,0` devices), `macos` uses AVFoundation. For example:
 
@@ -49,7 +51,15 @@ The platform decides how audio is captured: `linux` uses ALSA (`arecord` and `pl
 python3 app.py --platform macos --port 5051
 ```
 
-The Linux service file (`pinyl.service`) and the macOS install script both set these for you. The examples below use port `5050`; use your own port if you changed it.
+The Linux service file (`pinyl.service`) and the macOS install script both set these for you.
+
+### Auto-stop on silence
+
+When the input stays below the silence threshold for the whole timeout (5 minutes by default), Pinyl stops the stream, so the speakers aren't left playing nothing after a record ends. `GET /api/status` then shows `"streaming": false` and `"stopped_reason": "silence"`, which Home Assistant picks up as the switch turning off.
+
+The level is measured on the raw input, before Pinyl's 4× gain. If streams stop while a record is still playing, lower the threshold (e.g. `-60`). If they never stop, raise it (e.g. `-40`): the hiss and run-out groove clicks after a side finishes can sit above `-50` dB on some setups. Set the timeout to `0` to turn auto-stop off.
+
+On macOS, pass the settings to the install script: `./macos/install-launch-agent.sh --port 5051 --silence-timeout 600 --silence-threshold -45`. The examples below use port `5050`; use your own port if you changed it.
 
 ---
 
@@ -224,7 +234,7 @@ sudo systemctl restart pinyl
 
 | Method | Endpoint                 | Description                    |
 | ------ | ------------------------ | ------------------------------ |
-| GET    | `/api/status`            | Current stream status          |
+| GET    | `/api/status`            | Current stream status (includes `stopped_reason`: `"silence"` after an auto-stop) |
 | POST   | `/api/stream/start`      | Start streaming                |
 | POST   | `/api/stream/stop`       | Stop streaming                 |
 | POST   | `/api/discover/speakers` | Scan for AirPlay speakers      |
@@ -280,6 +290,7 @@ Check logs with `sudo journalctl -u pinyl -f`
 ## Notes
 
 - Audio is captured at 48 kHz stereo and streamed as FLAC (compression level 0) via the RAOP protocol
+- ffmpeg's `silencedetect` filter watches the input for the auto-stop; it doesn't change the audio
 - ffmpeg applies a 4× input gain boost to compensate for the low output level of phono preamps — adjust the `volume=4.0` filter in `app.py` if your input is too loud or too quiet
 - Volume control via the UI adjusts the AirPlay receiver volume; the ffmpeg gain is a separate fixed boost
 - On Linux, audio device IDs use the `plughw:X,0` format, which allows ALSA to handle sample-rate conversion automatically

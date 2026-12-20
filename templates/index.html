@@ -273,7 +273,9 @@
           btnStop.disabled = true;
           detail.style.color = "";
           detail.textContent =
-            "Select an input and speakers, then press start.";
+            data.stopped_reason === "silence"
+              ? "Stopped automatically: no audio for a while."
+              : "Select an input and speakers, then press start.";
         }
 
         if (data.volume !== undefined) {

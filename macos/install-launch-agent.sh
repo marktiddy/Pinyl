@@ -3,6 +3,7 @@
 #
 #   ./macos/install-launch-agent.sh              # install on the default port (5050)
 #   ./macos/install-launch-agent.sh --port 5051  # install on another port
+#   ./macos/install-launch-agent.sh --silence-timeout 600 --silence-threshold -45
 #   ./macos/install-launch-agent.sh --uninstall  # stop it and remove it
 set -euo pipefail
 
@@ -16,11 +17,15 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/pinyl.log"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PORT="${PINYL_PORT:-5050}"
+SILENCE_TIMEOUT="${PINYL_SILENCE_TIMEOUT:-}"
+SILENCE_THRESHOLD="${PINYL_SILENCE_THRESHOLD:-}"
 DOMAIN="gui/$(id -u)"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
+    --silence-timeout) SILENCE_TIMEOUT="$2"; shift 2 ;;
+    --silence-threshold) SILENCE_THRESHOLD="$2"; shift 2 ;;
     --uninstall)
       launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
       rm -f "$PLIST"
@@ -42,6 +47,13 @@ if ! command -v ffmpeg >/dev/null; then
 fi
 FFMPEG_DIR="$(dirname "$(command -v ffmpeg)")"
 
+# Optional settings: only written to the plist when given, so app.py's defaults apply otherwise.
+EXTRA_ENV=""
+[[ -n "$SILENCE_TIMEOUT" ]] && EXTRA_ENV+="    <key>PINYL_SILENCE_TIMEOUT</key><string>$SILENCE_TIMEOUT</string>
+"
+[[ -n "$SILENCE_THRESHOLD" ]] && EXTRA_ENV+="    <key>PINYL_SILENCE_THRESHOLD</key><string>$SILENCE_THRESHOLD</string>
+"
+
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 cat > "$PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -61,7 +73,7 @@ cat > "$PLIST" <<PLIST
     <key>PYTHONUNBUFFERED</key><string>1</string>
     <key>PINYL_PLATFORM</key><string>macos</string>
     <key>PINYL_PORT</key><string>$PORT</string>
-  </dict>
+$EXTRA_ENV  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>$LOG</string>

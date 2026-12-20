@@ -12,6 +12,9 @@ Environment=PYTHONUNBUFFERED=1
 # Audio backend: linux (ALSA) or macos. Port for the web UI and API.
 Environment=PINYL_PLATFORM=linux
 Environment=PINYL_PORT=5050
+# Stop streaming after this many seconds of silence (0 = off), and the level that counts as silence
+Environment=PINYL_SILENCE_TIMEOUT=300
+Environment=PINYL_SILENCE_THRESHOLD=-50
 Nice=-10
 
 [Install]

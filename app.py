@@ -29,9 +29,15 @@ app = Flask(__name__, static_url_path="", static_folder="static")
 # ---------------------------------------------------------------------------
 # PINYL_PLATFORM: "linux" (default, ALSA - e.g. Raspberry Pi) or "macos" (AVFoundation)
 # PINYL_PORT:     web UI / API port (default 5050)
-# Both can also be set on the command line: --platform macos --port 5051
+# PINYL_SILENCE_TIMEOUT:   stop streaming after this many seconds of silence
+#                          (default 300; 0 turns it off)
+# PINYL_SILENCE_THRESHOLD: input level in dB below which audio counts as silence
+#                          (default -50)
+# All can also be set on the command line, e.g. --platform macos --port 5051
 SUPPORTED_PLATFORMS = ("linux", "macos")
 DEFAULT_PORT = 5050
+DEFAULT_SILENCE_TIMEOUT = 300
+DEFAULT_SILENCE_THRESHOLD = -50.0
 
 
 def load_config(argv=None):
@@ -49,7 +55,23 @@ def load_config(argv=None):
         default=int(os.environ.get("PINYL_PORT", DEFAULT_PORT)),
         help=f"Port for the web UI and API (default {DEFAULT_PORT}). Env: PINYL_PORT",
     )
+    parser.add_argument(
+        "--silence-timeout",
+        type=int,
+        default=int(os.environ.get("PINYL_SILENCE_TIMEOUT", DEFAULT_SILENCE_TIMEOUT)),
+        help="Stop streaming after this many seconds of silence; 0 turns it off "
+             f"(default {DEFAULT_SILENCE_TIMEOUT}). Env: PINYL_SILENCE_TIMEOUT",
+    )
+    parser.add_argument(
+        "--silence-threshold",
+        type=float,
+        default=float(os.environ.get("PINYL_SILENCE_THRESHOLD", DEFAULT_SILENCE_THRESHOLD)),
+        help="Input level in dB below which audio counts as silence "
+             f"(default {DEFAULT_SILENCE_THRESHOLD:g}). Env: PINYL_SILENCE_THRESHOLD",
+    )
     args = parser.parse_args(argv)
+    if args.silence_timeout < 0:
+        parser.error("silence timeout must be 0 (off) or a number of seconds")
     if args.platform not in SUPPORTED_PLATFORMS:
         parser.error(f"PINYL_PLATFORM must be one of {', '.join(SUPPORTED_PLATFORMS)}")
     if args.platform == "macos" and sys.platform != "darwin":
@@ -63,6 +85,8 @@ def load_config(argv=None):
 config = argparse.Namespace(
     platform=os.environ.get("PINYL_PLATFORM", "linux").strip().lower(),
     port=int(os.environ.get("PINYL_PORT", DEFAULT_PORT)),
+    silence_timeout=int(os.environ.get("PINYL_SILENCE_TIMEOUT", DEFAULT_SILENCE_TIMEOUT)),
+    silence_threshold=float(os.environ.get("PINYL_SILENCE_THRESHOLD", DEFAULT_SILENCE_THRESHOLD)),
 )
 
 # ---------------------------------------------------------------------------
@@ -76,6 +100,7 @@ state = {
     "inputs": [],
     "volume": 50,
     "error": None,
+    "stopped_reason": None,
 }
 
 stream_tasks = {}  # device_id -> asyncio.Task
@@ -162,6 +187,41 @@ def _default_input(inputs):
         usb = [i for i in inputs if "usb" in i["name"].lower() or "codec" in i["name"].lower()]
         return (usb or inputs)[-1]["id"]
     return inputs[-1]["id"]
+
+
+def _audio_filters():
+    """ffmpeg filter chain: silence detection on the raw input, then the gain boost."""
+    filters = []
+    if config.silence_timeout > 0:
+        # silencedetect passes audio through unchanged and logs "silence_start"
+        # once the input has stayed below the threshold for the full duration.
+        filters.append(
+            f"silencedetect=noise={config.silence_threshold:g}dB:d={config.silence_timeout}"
+        )
+    filters.append("volume=4.0")
+    return ",".join(filters)
+
+
+_silence_stop_lock = threading.Lock()
+
+
+def _on_silence():
+    """Stop every stream once, from a separate thread (we're in ffmpeg's log reader)."""
+    if not state["streaming"] or not _silence_stop_lock.acquire(blocking=False):
+        return
+
+    def _stop():
+        try:
+            if state["streaming"]:
+                minutes = config.silence_timeout / 60
+                logger.info(f"No audio for {minutes:g} min, stopping stream")
+                with stream_lock:
+                    _stop_stream()
+                state["stopped_reason"] = "silence"
+        finally:
+            _silence_stop_lock.release()
+
+    threading.Thread(target=_stop, daemon=True).start()
 
 
 def _capture_args():
@@ -365,7 +425,7 @@ async def _stream_to_speaker(device_id, input_device):
             ["ffmpeg", "-y",
             *_capture_args(),
             "-i", input_device,
-            "-af", "volume=4.0",
+            "-af", _audio_filters(),
             "-ar", "48000",
             "-ac", "2",
             "-f", "flac",
@@ -380,7 +440,13 @@ async def _stream_to_speaker(device_id, input_device):
         # Drain ffmpeg stderr in background; log at WARNING so errors are always visible.
         def _log_ffmpeg():
             for line in process.stderr:
-                logger.warning("ffmpeg: %s", line.decode(errors="replace").rstrip())
+                text = line.decode(errors="replace").rstrip()
+                if "silence_start" in text:
+                    _on_silence()
+                    continue
+                if "silence_end" in text:
+                    continue
+                logger.warning("ffmpeg: %s", text)
         threading.Thread(target=_log_ffmpeg, daemon=True).start()
 
         # Give ffmpeg a moment and fail fast if it exits immediately (bad device / codec).
@@ -434,6 +500,7 @@ def start_stream(input_device, speaker_ids, volume):
         run_async(_stop_all_streams(), timeout=10)
 
     state["error"] = None
+    state["stopped_reason"] = None
     state["streaming"] = True
     state["active_speakers"] = list(speaker_ids)
     state["volume"] = volume
@@ -488,6 +555,7 @@ def api_status():
         "input_device": state["input_device"],
         "volume": state["volume"],
         "error": state["error"],
+        "stopped_reason": state["stopped_reason"],
         "speakers": state["speakers"],
     })
 
@@ -598,7 +666,9 @@ def ha_off():
 if __name__ == "__main__":
     config = load_config()
     os.makedirs(os.path.expanduser("~/.config/pinyl"), exist_ok=True)
-    logger.info(f"Starting Pinyl (platform={config.platform}, port={config.port})...")
+    silence = f"{config.silence_timeout}s below {config.silence_threshold:g} dB" if config.silence_timeout else "off"
+    logger.info(f"Starting Pinyl (platform={config.platform}, port={config.port}, "
+                f"silence auto-stop={silence})...")
     discover_inputs()
     t = threading.Thread(target=discover_speakers)
     t.start()
