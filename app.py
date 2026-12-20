@@ -329,6 +329,13 @@ async def _stream_to_speaker(device_id, input_device):
                 if service.protocol == pyatv.const.Protocol.RAOP:
                     service.credentials = creds
 
+        # Pinyl only needs RAOP (audio streaming and volume). Connecting the other
+        # protocols makes pyatv set up an AirPlay remote-control channel, which some
+        # speakers/hosts refuse ("Failed to set up remote control channel").
+        for service in device.services:
+            if service.protocol != pyatv.const.Protocol.RAOP:
+                service.enabled = False
+
         atv = await pyatv.connect(device, loop)
         stream_atvs[device_id] = atv
         logger.info(f"Connected to {device.name}")
