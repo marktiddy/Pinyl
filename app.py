@@ -5,6 +5,7 @@ Streams audio from an analog input (e.g. iRig Pro Duo) to AirPlay speakers
 via pyatv RAOP protocol.
 """
 
+import argparse
 import asyncio
 import fcntl
 import socket
@@ -12,6 +13,8 @@ import subprocess
 import threading
 import logging
 import os
+import re
+import sys
 from flask import Flask, jsonify, render_template, request
 import pyatv
 import pyatv.const
@@ -20,6 +23,47 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__, static_url_path="", static_folder="static")
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+# PINYL_PLATFORM: "linux" (default, ALSA - e.g. Raspberry Pi) or "macos" (AVFoundation)
+# PINYL_PORT:     web UI / API port (default 5050)
+# Both can also be set on the command line: --platform macos --port 5051
+SUPPORTED_PLATFORMS = ("linux", "macos")
+DEFAULT_PORT = 5050
+
+
+def load_config(argv=None):
+    parser = argparse.ArgumentParser(description="Pinyl - Turntable to AirPlay streamer")
+    parser.add_argument(
+        "--platform",
+        choices=SUPPORTED_PLATFORMS,
+        default=os.environ.get("PINYL_PLATFORM", "linux").strip().lower(),
+        help="Audio capture backend: linux (ALSA, default) or macos (AVFoundation). "
+             "Env: PINYL_PLATFORM",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("PINYL_PORT", DEFAULT_PORT)),
+        help=f"Port for the web UI and API (default {DEFAULT_PORT}). Env: PINYL_PORT",
+    )
+    args = parser.parse_args(argv)
+    if args.platform not in SUPPORTED_PLATFORMS:
+        parser.error(f"PINYL_PLATFORM must be one of {', '.join(SUPPORTED_PLATFORMS)}")
+    if args.platform == "macos" and sys.platform != "darwin":
+        logger.warning("Platform set to macos but this machine is %s", sys.platform)
+    if args.platform == "linux" and sys.platform == "darwin":
+        logger.warning("Running on a Mac with platform=linux; set PINYL_PLATFORM=macos "
+                       "(or --platform macos) to capture audio")
+    return args
+
+
+config = argparse.Namespace(
+    platform=os.environ.get("PINYL_PLATFORM", "linux").strip().lower(),
+    port=int(os.environ.get("PINYL_PORT", DEFAULT_PORT)),
+)
 
 # ---------------------------------------------------------------------------
 # State
@@ -68,21 +112,74 @@ def is_paired(device_id):
 # Audio input discovery
 # ---------------------------------------------------------------------------
 
+def _discover_inputs_linux():
+    """List ALSA capture cards via `arecord -l`."""
+    result = subprocess.run(["arecord", "-l"], capture_output=True, text=True)
+    inputs = []
+    for line in result.stdout.splitlines():
+        if line.startswith("card "):
+            parts = line.split(":")
+            card_num = parts[0].replace("card ", "").strip()
+            name = parts[1].split("[")[1].split("]")[0].strip() if "[" in parts[1] else parts[1].strip()
+            device = f"plughw:{card_num},0"
+            inputs.append({"id": device, "name": name, "card": card_num})
+    return inputs
+
+
+def _discover_inputs_macos():
+    """List AVFoundation audio devices via ffmpeg.
+
+    ffmpeg prints the list to stderr and exits non-zero; that's expected.
+    Devices are referenced by name (":USB Audio CODEC") rather than index,
+    because indexes shift when devices are plugged in or removed.
+    """
+    result = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+        capture_output=True, text=True,
+    )
+    inputs, in_audio = [], False
+    for line in result.stderr.splitlines():
+        if "AVFoundation audio devices" in line:
+            in_audio = True
+            continue
+        if "AVFoundation video devices" in line:
+            in_audio = False
+            continue
+        m = re.search(r"\[(\d+)\] (.+)$", line)
+        if in_audio and m:
+            idx, name = m.group(1), m.group(2).strip()
+            inputs.append({"id": f":{name}", "name": name, "card": idx})
+    return inputs
+
+
+def _default_input(inputs):
+    if config.platform == "macos":
+        # Prefer a USB interface (the UCA-202 shows up as "USB Audio CODEC")
+        # over the built-in microphone.
+        usb = [i for i in inputs if "usb" in i["name"].lower() or "codec" in i["name"].lower()]
+        return (usb or inputs)[-1]["id"]
+    return inputs[-1]["id"]
+
+
+def _capture_args():
+    """ffmpeg input-format arguments for the configured platform."""
+    if config.platform == "macos":
+        # AVFoundation captures at the device's native rate; the output
+        # options below resample to 48 kHz stereo.
+        return ["-f", "avfoundation"]
+    return ["-f", "alsa", "-ac", "2", "-ar", "48000"]
+
+
 def discover_inputs():
     try:
-        result = subprocess.run(["arecord", "-l"], capture_output=True, text=True)
-        inputs = []
-        for line in result.stdout.splitlines():
-            if line.startswith("card "):
-                parts = line.split(":")
-                card_num = parts[0].replace("card ", "").strip()
-                name = parts[1].split("[")[1].split("]")[0].strip() if "[" in parts[1] else parts[1].strip()
-                device = f"plughw:{card_num},0"
-                inputs.append({"id": device, "name": name, "card": card_num})
+        if config.platform == "macos":
+            inputs = _discover_inputs_macos()
+        else:
+            inputs = _discover_inputs_linux()
         state["inputs"] = inputs
         if inputs and not state["input_device"]:
-            state["input_device"] = inputs[-1]["id"]
-        logger.info(f"Discovered inputs: {inputs}")
+            state["input_device"] = _default_input(inputs)
+        logger.info(f"Discovered inputs ({config.platform}): {inputs}")
     except Exception as e:
         logger.error(f"Error discovering inputs: {e}")
         state["inputs"] = []
@@ -254,7 +351,7 @@ async def _stream_to_speaker(device_id, input_device):
 
         process = subprocess.Popen(
             ["ffmpeg", "-y",
-            "-f", "alsa", "-ac", "2", "-ar", "48000",
+            *_capture_args(),
             # Larger input thread queue prevents frame drops under scheduling jitter.
             "-thread_queue_size", "4096",
             "-i", input_device,
@@ -489,9 +586,10 @@ def ha_off():
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    config = load_config()
     os.makedirs(os.path.expanduser("~/.config/pinyl"), exist_ok=True)
-    logger.info("Starting Pinyl...")
+    logger.info(f"Starting Pinyl (platform={config.platform}, port={config.port})...")
     discover_inputs()
     t = threading.Thread(target=discover_speakers)
     t.start()
-    app.run(host="0.0.0.0", port=5050, debug=False)
+    app.run(host="0.0.0.0", port=config.port, debug=False)

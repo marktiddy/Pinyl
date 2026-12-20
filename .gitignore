@@ -8,3 +8,4 @@ venv/
 ._*
 .__*
 .claude/
+.venv/

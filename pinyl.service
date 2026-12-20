@@ -9,6 +9,9 @@ Restart=always
 RestartSec=5
 User=mark
 Environment=PYTHONUNBUFFERED=1
+# Audio backend: linux (ALSA) or macos. Port for the web UI and API.
+Environment=PINYL_PLATFORM=linux
+Environment=PINYL_PORT=5050
 Nice=-10
 
 [Install]
